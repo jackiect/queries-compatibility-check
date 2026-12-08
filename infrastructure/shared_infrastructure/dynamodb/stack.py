@@ -37,7 +37,7 @@ class DynamoDBTables(Construct):
             billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
             encryption=dynamodb.TableEncryption.AWS_MANAGED,
             stream=dynamodb.StreamViewType.NEW_IMAGE,
-            point_in_time_recovery=True,
+            point_in_time_recovery=True,  # point_in_time_recovery_specification
         )
 
         self.task_table.add_global_secondary_index(
@@ -71,7 +71,18 @@ class DynamoDBTables(Construct):
             billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
             encryption=dynamodb.TableEncryption.AWS_MANAGED,
             stream=dynamodb.StreamViewType.NEW_IMAGE,
-            point_in_time_recovery=True
+            point_in_time_recovery=True  # point_in_time_recovery_specification
+        )
+
+        # GSI: let the report lambda query (task_id, status) directly instead of
+        # scanning the whole task_id partition with a FilterExpression.
+        self.log_status_index_name = 'status-index'
+        self.log_table.add_global_secondary_index(
+            index_name=self.log_status_index_name,
+            partition_key=dynamodb.Attribute(name="task_id", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="status", type=dynamodb.AttributeType.STRING),
+            projection_type=dynamodb.ProjectionType.INCLUDE,
+            non_key_attributes=['query', 'message', 'time', 'src', 'src_port']
         )
 
         # log table stream, update

@@ -13,7 +13,10 @@
       "**/__init__.py",
       "python/__pycache__",
       "tests",
-      "docs"
+      "docs",
+      ".venv",
+      "._*",
+      "**/._*"
     ]
   },
   "context": {

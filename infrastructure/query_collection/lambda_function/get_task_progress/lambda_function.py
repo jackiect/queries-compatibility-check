@@ -74,7 +74,7 @@ def get_task_info(task_id: str):
             dict: A dictionary containing information about the task, including its status, progress, and report details.
     """
 
-    return_dict = {"message": ""}
+    return_dict = {"task_id": task_id, "message": ""}
     key = {
         "task_id": task_id
     }
@@ -88,6 +88,7 @@ def get_task_info(task_id: str):
             if status == Task.ERROR.value:
                 return {"message": item["message"]}
 
+            return_dict["task_id"] = item.get("task_id", task_id)
             return_dict["status"] = status
             return_dict["cluster_identifier"] = item["cluster_identifier"]
             return_dict["captured_query"] = int(item["captured_query"])

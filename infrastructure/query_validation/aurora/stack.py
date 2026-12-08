@@ -27,6 +27,15 @@ class Aurora(Construct):
                                                                                  ec2.InstanceClass.R5,
                                                                                  ec2.InstanceSize.LARGE)
                                                                              ),
+                                    # TODO：对于流量不大的集群，可移除 reader 节点，降低复杂度
+                                      readers=[
+                                          rds.ClusterInstance.provisioned("reader",
+                                                                          instance_identifier=f"validation-reader-{env_name}",
+                                                                          instance_type=ec2.InstanceType.of(
+                                                                              ec2.InstanceClass.R5,
+                                                                              ec2.InstanceSize.LARGE),
+                                                                          ),
+                                      ],
                                       vpc_subnets=ec2.SubnetSelection(subnets=private_subnets),
                                       vpc=vpc,
                                       security_groups=[sg],

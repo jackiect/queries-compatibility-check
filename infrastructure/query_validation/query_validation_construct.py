@@ -32,6 +32,7 @@ class QueryValidationConstruct(Construct):
                                          task_table=dynamodb.task_table,
                                          ddb_log_table_source=dynamodb.log_table_source,
                                          ddb_task_table_source=dynamodb.task_table_update_ddb_source,
+                                         log_status_index_name=dynamodb.log_status_index_name,
                                          )
 
         aurora_and_lambda_group = DependencyGroup()

@@ -82,7 +82,7 @@ Request body:
 ```
 
 
-cluster_identifier为数据库identifier。traffic_window为流量采集时长，单位为分钟。
+cluster_identifier为数据库identifier。traffic_window为流量采集时长，单位为分钟（调试默认10分钟）。
 
 Response:
 ```json
@@ -114,7 +114,7 @@ Response, Response的内容与task的status有关 :
     "start_capture_time": "2024-03-29T07:40:58.354Z", # 开始采集第一批query的时间
     "end_time": "2024-03-29T08:39:50.354Z", # 任务结束/停止时间
     "report_s3_presign_url":"presign_url_you_can_open_to_download_the_file", # 报告的下载链接
-    "report_s3_uri": "s3://bucket_name/failed_reports/task_id/failed_queries.csv" # 报告的S3 URI
+    "report_s3_uri": "s3://bucket_name/failed_and_sample_reports/task_id/failed_and_sample_queries.csv" # 报告的S3 URI
 }
 ```
 

@@ -17,6 +17,7 @@ dynamodb = boto3.resource('dynamodb')
 log_table = dynamodb.Table(os.environ['LOG_TABLE_NAME'])
 task_table = dynamodb.Table(os.environ['TASK_TABLE_NAME'])
 bucket_name = os.environ['BUCKET_NAME']
+log_status_index_name = os.environ['LOG_STATUS_INDEX_NAME']
 
 
 def update_task_db(task_id, report_s3_key):
@@ -30,43 +31,42 @@ def update_task_db(task_id, report_s3_key):
     )
 
 
-def get_failed_items(task_id):
-    csv_items = []
+def get_reporting_items(task_id):
+    # csv_items = []
 
-    filter_cond = boto3.dynamodb.conditions.Attr('status').eq('Failed') | boto3.dynamodb.conditions.Attr('status').eq('CheckedSample')
+    # 返回字段
+    report_projection = '#query, message, query_hash, task_id, #time, src, src_port'
+    headers = report_projection.split(', ')
+    attr_names = {'#query': 'query', '#time': 'time'}
 
-    response = log_table.query(
-        KeyConditionExpression=boto3.dynamodb.conditions.Key('task_id').eq(task_id),
-        FilterExpression=filter_cond,
-        ProjectionExpression='task_id, #query, src, src_port, message',
-        ExpressionAttributeNames={
-            '#query': 'query',
-        },
-    )
+    def g():
+        # 失败 + 成功但需采样：走 (task_id, status) GSI 直接命中，避免全分区 FilterExpression 扫描
+        for status in ('Failed', 'CheckedSample'):
+            key_cond = (boto3.dynamodb.conditions.Key('task_id').eq(task_id)
+                        & boto3.dynamodb.conditions.Key('status').eq(status))
+            start_key = None
+            while True:
+                kwargs = dict(
+                    IndexName=log_status_index_name,
+                    KeyConditionExpression=key_cond,
+                    ProjectionExpression=report_projection,
+                    ExpressionAttributeNames=attr_names,
+                )
+                if start_key:
+                    kwargs['ExclusiveStartKey'] = start_key
 
-    items = response['Items']
-    for item in items:
-        csv_item = [task_id, item['query'].replace("\"", ""), item['src'],
-                    item['src_port'], item['message'].replace("\"", "")]
-        csv_items.append(csv_item)
+                response = log_table.query(**kwargs)
+                for item in response['Items']:
+                    _csv_item = [item['query'].replace("\"", ""), item['message'].replace("\"", ""),
+                                 item['query_hash'], task_id, item['time'], item['src'], item['src_port']]
+                    yield _csv_item
 
-    while 'LastEvaluatedKey' in response:
-        response = log_table.query(
-            KeyConditionExpression=boto3.dynamodb.conditions.Key('task_id').eq(task_id),
-            FilterExpression=filter_cond,
-            ProjectionExpression='task_id, #query, src, src_port, message',
-            ExpressionAttributeNames={
-                '#query': 'query',
-            },
-            ExclusiveStartKey=response['LastEvaluatedKey']
-        )
-        items = response['Items']
-        for item in items:
-            csv_item = [task_id, item['query'].replace("\"", ""), item['src'],
-                        item['src_port'], item['message'].replace("\"", "")]
-            csv_items.append(csv_item)
+                start_key = response.get('LastEvaluatedKey')
+                if not start_key:
+                    break
 
-    return csv_items
+    csv_items = g()
+    return headers, csv_items
 
 
 def lambda_handler(event, context):
@@ -77,20 +77,24 @@ def lambda_handler(event, context):
 
     print(task_item)
 
+    if 'report_s3_key' in task_item and 'report_s3_bucket' in task_item:
+        return
+
     task_id = task_item['task_id']['S']
     status = task_item['status']['S']
 
     # Only process STOPPED or FINISHED event
     if status == Task.STOPPED.value or status == Task.FINISHED.value:
-        failed_items = get_failed_items(task_id=task_id)
+        headers, iter_reporting_items = get_reporting_items(task_id=task_id)
 
-        failed_items_key = 'failed_reports/id={}/failed_queries.csv'.format(task_id)
+        reporting_items_key = 'failed_and_sample_reports/id={}/failed_and_sample_queries.csv'.format(task_id)
         
         # write item to csv file
-        with open('/tmp/failed_queries.csv', 'w', newline='') as csvfile:
+        with open('/tmp/failed_and_sample_queries.csv', 'w', newline='') as csvfile:
             writer = csv.writer(csvfile, delimiter=',', quotechar='"', quoting=csv.QUOTE_MINIMAL)
-            writer.writerows(failed_items)
+            writer.writerow(headers)
+            writer.writerows(iter_reporting_items)
 
-        s3.upload_file('/tmp/failed_queries.csv', bucket_name, failed_items_key)
+        s3.upload_file('/tmp/failed_and_sample_queries.csv', bucket_name, reporting_items_key)
 
-        update_task_db(task_id=task_id, report_s3_key=failed_items_key)
+        update_task_db(task_id=task_id, report_s3_key=reporting_items_key)

@@ -1,0 +1,41 @@
+@DOMAIN=xxxxx.execute-api.<region>.amazonaws.com
+@API_KEY=XXXXXXXX
+
+### Start Mirror Task
+// @name start_task
+// @prompt rdb_name Default <aurora-cluster-name>
+// @prompt how_long_minutes Default 10
+POST https://{{DOMAIN}}/prod/task
+x-api-key: {{API_KEY}}
+Content-Type: application/json
+
+{
+    "cluster_identifier": "{{rdb_name}}",
+    "traffic_window": {{how_long_minutes}}
+}
+
+### 50 * * * * curl -i -X POST ... {"traffic_window": 58, ...}
+### 50 0-22/2 * * * curl -i -X POST ... {"traffic_window": 118, ...}
+### 50 1-23/2 * * * curl -i -X POST ... {"traffic_window": 118, ...}
+
+
+####
+@task_id = {{start_task.response.body.$.task_id}}
+
+
+### Get Mirror Task Status
+// @name task_status
+GET https://{{DOMAIN}}/prod/task?task_id={{task_id}}
+x-api-key: {{API_KEY}}
+
+
+### Stop Mirror Task
+// @name stop_task
+// @prompt confirm ⏹ 确定停止吗？！！
+PUT https://{{DOMAIN}}/prod/task
+x-api-key: {{API_KEY}}
+Content-Type: application/json
+
+{
+    "task_id": "{{task_id}}"
+}

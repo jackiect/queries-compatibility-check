@@ -1,11 +1,13 @@
 import pymysql
 import boto3
+from datetime import datetime
 import os
 import re
 import random
 import json
 import logging
 from enums import Task, QueryLog
+from precheck_sql_57_upgrade_80 import check_for_keywords
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -23,6 +25,10 @@ client = boto3.client('rds')
 
 query_command = 'SELECT STATEMENT_DIGEST_TEXT(%s)'
 token = client.generate_db_auth_token(DBHostname=ENDPOINT, Port=PORT, DBUsername=USER, Region=REGION)
+
+# 对于预检查成功但取样的（非CUD操作），每分钟数量只取前 N 个
+SAMPLE_PER_MIN = 20
+COUNT_PER_MIN = dict()
 
 # dynamodb client
 dynamodb = boto3.resource('dynamodb', region_name=REGION)
@@ -60,27 +66,6 @@ def check_for_unsupported_functions(query):
     return matches
 
 
-def check_for_keywords(query):
-    """
-        Checks if a given SQL query contains any MySQL keywords related to window functions.
-
-        Args:
-            query (str): The SQL query to be checked.
-
-        Returns:
-            list: A list of keywords found in the query.
-    """
-    keywords = [
-        'cume_dist', 'dense_rank', 'empty', 'except', 'first_value',
-        'grouping', 'groups', 'json_table', 'lag', 'last_value',
-        'lateral', 'lead', 'nth_value', 'ntile', 'of', 'over',
-        'percent_rank', 'rank', 'recursive', 'row_number', 'system', 'window'
-    ]
-    keywords_pattern = re.compile(rf"(?i)(?<!`)\b({'|'.join(map(re.escape, keywords))})\b(?!`)")
-    matches = keywords_pattern.findall(query)
-    return matches
-
-
 def check_for_mysql_syntax(query):
     """
         Executes a given MySQL query and returns the results.
@@ -97,19 +82,20 @@ def check_for_mysql_syntax(query):
     return query_results
 
 
-def check_by_doing_execution(query):
-    """
-        Checks if a given SQL query is valid with actually execute it.
+# @Deprecated
+# def check_by_doing_execution(query):
+#     """
+#         Checks if a given SQL query(COM_QUERY) is valid with actually execute it.
 
-        Args:
-            query (str): The MySQL query to be executed.
+#         Args:
+#             query (str): The MySQL query to be executed.
 
-        Returns:
-            int: The number of rows affected by the executed query.
-    """
-    cur = conn.cursor()
-    cur.execute(query)
-    return cur.rowcount
+#         Returns:
+#             int: The number of rows affected by the executed query.
+#     """
+#     cur = conn.cursor()
+#     cur.execute(query)
+#     return cur.rowcount
 
 
 def replace_strings(match):
@@ -263,14 +249,14 @@ def lambda_handler(event, context):
         message = ""
 
         unsupported_functions = check_for_unsupported_functions(query)
-        keywords = check_for_keywords(query)
+        invalid_keywords = check_for_keywords(query)
 
         if unsupported_functions:
             status = QueryLog.FAILED.value
             message = 'Query contains unsupported functions: {}; '.format(unsupported_functions)
-        if keywords:
+        if invalid_keywords:
             status = QueryLog.FAILED.value
-            message = message + 'Query contains 8.0 keywords without ``: {}; '.format(keywords)
+            message = message + 'Query contains 8.0 incompatible keywords: {}; '.format(', '.join(invalid_keywords))
 
         try:
             check_for_mysql_syntax(query)
@@ -278,17 +264,36 @@ def lambda_handler(event, context):
             status = QueryLog.FAILED.value
             message = message + str(e)
 
+        # 普通 SQL 文本语句执行实际操作校验 # 如果存在问题，可考虑去掉
+        # command = log_item.get('command', {}).get('S')
+        # if status == QueryLog.CHECKED.value and command == COM_QUERY:
+        #     try:
+        #         rowcount = check_by_doing_execution(query)
+        #         message = message + 'Query success with {} rows count; '.format(rowcount)
+        #     except pymysql.MySQLError as err:
+        #         status = QueryLog.FAILED.value
+        #         message = message + str(err)
+        #         logger.error(err)
+        #     except Exception as e:
+        #         logger.error(e)
+        #         message = message + str(e)
+
         if status == QueryLog.CHECKED.value:
-            if random.random() < 0.05:
-                # 这里实现基于 len(ddb_records) 的样本5% 取样
+            # ql = query.lower()
+            now_m = datetime.now().strftime("%Y%m%d%H%M")
+
+            # 校验通过，但命中随机采样、或写操作全部采样
+            if any(c in query for c in ['INSERT', 'UPDATE', 'DELETE']):
                 status = QueryLog.CHECKED_SAMPLE.value
-                message = message + 'Success Sample; '
-            else:
-                ql = query.tolower()
-                if  'insert' in ql or 'update' in ql or 'delete' in ql:
-                    # 非查询语句全部视为成功样本
-                    status = QueryLog.CHECKED_SAMPLE.value
-                    message = message + 'Success Sample; '
+                message = 'Success Sample;; ' + message
+            elif COUNT_PER_MIN.get(now_m, 0) < SAMPLE_PER_MIN:
+                status = QueryLog.CHECKED_SAMPLE.value
+                message = 'Success Sample; ' + message
+                COUNT_PER_MIN[now_m] = COUNT_PER_MIN.get(now_m, 0) + 1
+
+            if len(COUNT_PER_MIN) > 5:
+                for k in sorted(COUNT_PER_MIN)[:-5]:
+                    del COUNT_PER_MIN[k]
 
         # Define the key of the item to update
         key = {

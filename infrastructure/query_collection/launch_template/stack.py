@@ -27,7 +27,7 @@ class LaunchTemplate(Construct):
                                   role_name=role_name)
         self.agent_role.add_managed_policy(aws_iam.ManagedPolicy.from_aws_managed_policy_name("AmazonSSMManagedInstanceCore"))
 
-        bucket.grant_read(self.agent_role)
+        bucket.grant_read_write(self.agent_role)
         sqs.grant_send_messages(self.agent_role)
         task_table.grant_read_data(self.agent_role)
         
@@ -47,6 +47,7 @@ class LaunchTemplate(Construct):
         user_data.add_commands('echo "region={}" >> /home/ec2-user/agent/config.conf'.format(region))
         user_data.add_commands('echo "queue_url={}" >> /home/ec2-user/agent/config.conf'.format(sqs.queue_url))
         user_data.add_commands('echo "task_dynamodb_name={}" >> /home/ec2-user/agent/config.conf'.format(task_table.table_name))
+        user_data.add_commands('echo "bucket_name={}" >> /home/ec2-user/agent/config.conf'.format(bucket.bucket_name))
         user_data.add_commands('sh setup.sh')
         # user_data.add_commands('sudo -u ec2-usevimpython3 -u /home/ec2-user/agent/agent.py > /home/ec2-user/agent/run.log  2>&1 &')
         # user_data.add_commands('sudo yum install cronie -y')

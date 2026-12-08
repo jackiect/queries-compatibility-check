@@ -2,6 +2,7 @@ import json
 import boto3
 import re
 import dns.resolver
+import ipaddress
 from datetime import datetime, timedelta
 
 ec2_client = boto3.client('ec2')
@@ -14,6 +15,19 @@ def get_ip_for_database_endpoint(endpoint):
         ip = str(rdata)
         return ip
 
+def classify_ip(ip):
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return 'invalid'
+
+    if address.is_private:
+        return 'private'
+
+    if address.is_global:
+        return 'public'
+
+    return 'special'
 
 def calculate_instance_count_by_db_class(instance_class):
     class_parts = instance_class.split('.')[-1]
@@ -35,23 +49,30 @@ def get_eni_for_ip(ip):
         }
     }
 
-    response = ec2_client.describe_network_interfaces(
-        Filters=[
-            {
-                'Name': 'addresses.association.public-ip',
-                'Values': [
-                    ip,
-                ]
-            },
-        ],
-        DryRun=False,
-    )
+    # try public ip default first
+    filter_names = ['addresses.association.public-ip', 'addresses.private-ip-address']
+    if classify_ip(ip) == 'private':
+        # # try private ip default first
+        filter_names.reverse()
 
-    if len(response['NetworkInterfaces']) > 0:
-        eni['eni_id']['S'] = response['NetworkInterfaces'][0]['NetworkInterfaceId']
-        eni['subnet_id']['S'] = response['NetworkInterfaces'][0]['SubnetId']
+    for filter_name in filter_names:
+        response = ec2_client.describe_network_interfaces(
+            Filters=[
+                {
+                    'Name': filter_name,
+                    'Values': [
+                        ip,
+                    ]
+                },
+            ],
+            DryRun=False,
+        )
 
-        return eni
+        if len(response['NetworkInterfaces']) > 0:
+            eni['eni_id']['S'] = response['NetworkInterfaces'][0]['NetworkInterfaceId']
+            eni['subnet_id']['S'] = response['NetworkInterfaces'][0]['SubnetId']
+
+            return eni
 
     return None
 
@@ -71,7 +92,7 @@ def lambda_handler(event, context):
     traffic_window = event['traffic_window']
 
     now = datetime.now()
-    stop_time = now + timedelta(minutes=traffic_window)
+    stop_time = now + timedelta(minutes=traffic_window)  # traffic_window 单位为分钟粒度
     iso_time_with_utc_offset = '{}+00:00'.format(stop_time.isoformat())
     database_info['stop_time'] = iso_time_with_utc_offset
     

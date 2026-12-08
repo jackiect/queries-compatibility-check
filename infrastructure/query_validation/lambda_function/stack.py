@@ -15,8 +15,9 @@ class LambdaFunction(Construct):
     def __init__(self, scope: Construct, construct_id: str, params: dict, vpc: ec2.Vpc, private_subnets,
                  sg: ec2.SecurityGroup, aurora_proxy: rds.DatabaseProxy,
                  s3_bucket: aws_s3.Bucket, log_table: aws_dynamodb.Table, task_table: aws_dynamodb.Table,
-                 ddb_task_table_source: sources.DynamoEventSource, 
-                 ddb_log_table_source: sources.DynamoEventSource, **kwargs) -> None:
+                 ddb_task_table_source: sources.DynamoEventSource,
+                 ddb_log_table_source: sources.DynamoEventSource,
+                 log_status_index_name: str, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
         region = params['region']
@@ -41,7 +42,7 @@ class LambdaFunction(Construct):
             timeout=Duration.seconds(60),
             function_name='db-check-validate-query-{}'.format(params['env_name']),
             layers=[validate_python_layer],
-            allow_public_subnet=True,
+            allow_public_subnet=True,  # TODO:如果存在问题，可考虑关闭（改为 False）
             vpc=vpc,
             memory_size=1024,
             security_groups=[sg],
@@ -83,7 +84,8 @@ class LambdaFunction(Construct):
             code=aws_lambda.Code.from_asset("infrastructure/query_validation/lambda_function/generate_error_report"),
             handler="lambda_function.lambda_handler",
             runtime=aws_lambda.Runtime.PYTHON_3_12,
-            timeout=Duration.seconds(120),
+            timeout=Duration.seconds(600),
+            memory_size=1024,
             role=generate_report_function_role,
             function_name='db-check-generate-report-{}'.format(params['env_name'])
         )
@@ -93,6 +95,7 @@ class LambdaFunction(Construct):
         self.generate_report_function.add_environment('BUCKET_NAME', s3_bucket.bucket_name)
         self.generate_report_function.add_environment('LOG_TABLE_NAME', log_table.table_name)
         self.generate_report_function.add_environment('TASK_TABLE_NAME', task_table.table_name)
+        self.generate_report_function.add_environment('LOG_STATUS_INDEX_NAME', log_status_index_name)
 
     @property
     def validate_function(self):
